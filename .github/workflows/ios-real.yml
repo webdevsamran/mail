@@ -1,0 +1,42 @@
+name: iPhone app, real touches
+on:
+  push:
+    branches: [tmp/probe-ios-real]
+permissions:
+  contents: read
+  actions: read
+env:
+  PROGRAM_RUN: "51388305929"
+  LOOK_RUN: "51388305929"
+jobs:
+  touch:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [xcode-27]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: built-program
+          path: built
+          run-id: ${{ env.PROGRAM_RUN }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: built-look
+          path: built
+          run-id: ${{ env.LOOK_RUN }}
+          github-token: ${{ github.token }}
+      - run: bash .probe/real/real.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: real-${{ matrix.os }}
+          path: out
+          retention-days: 5
