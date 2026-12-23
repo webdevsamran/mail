@@ -9,8 +9,10 @@ notes say which signing shipped.
 
 ## How a release is signed
 
-The `macos` job in `.github/workflows/native-platforms.yml` builds the app and
-packages it with an ad-hoc signature, as before. It then signs that app again
+In `.github/workflows/native-platforms.yml`, the `macos-build` jobs build the
+app for Apple silicon and for Intel, both on Intel Macs. The `macos` job
+packages each with an ad-hoc signature and runs it, on the kind of Mac the app
+is for. It then signs that app again
 with a throwaway self-signed identity, using the same scripts as a release, so
 every packaging run checks the signing path. Apple rejects such an identity, so
 only notarization and the Gatekeeper checks are left out there.
@@ -53,6 +55,16 @@ of Mac the app is for, and runs the PDF preview test on the app inside. No job
 that holds the secrets runs the app. A release publishes only when both
 architectures pass. These jobs must stay on GitHub-hosted runners, which
 start clean for every job.
+
+### The Intel Macs
+
+GitHub starts to retire its macOS 15 images, `macos-15-intel` among them, on
+August 2, 2027, and removes them on November 29, 2027
+([actions/runner-images#15456](https://github.com/actions/runner-images/issues/15456)).
+It has named no date for `macos-26-intel`, which the iOS builds use
+([images it offers](https://github.com/actions/runner-images#available-images)).
+Rust builds for either kind of Mac on both, so the builds can move back to
+Apple silicon by changing `runs-on`.
 
 ### Library validation
 
