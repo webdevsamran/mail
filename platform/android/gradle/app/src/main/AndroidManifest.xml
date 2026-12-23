@@ -22,9 +22,9 @@
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="false"
-        android:icon="@mipmap/ic_launcher"
-        android:label="Flectar Mail"
-        android:roundIcon="@mipmap/ic_launcher_round"
+        android:icon="@mipmap/ic_launcher_graphite"
+        android:label="Flectar Test"
+        android:roundIcon="@mipmap/ic_launcher_round_graphite"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:networkSecurityConfig="@xml/network_security_config">
@@ -49,7 +49,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data
-                    android:host="com.flectar.mail"
+                    android:host="com.flectar.mail.swipetest"
                     android:scheme="msauth" />
             </intent-filter>
         </activity>
@@ -96,8 +96,8 @@
             android:name=".IconOrange"
             android:enabled="true"
             android:exported="true"
-            android:icon="@mipmap/ic_launcher"
-            android:roundIcon="@mipmap/ic_launcher_round"
+            android:icon="@mipmap/ic_launcher_graphite"
+            android:roundIcon="@mipmap/ic_launcher_round_graphite"
             android:targetActivity=".FlectarActivity">
             <meta-data
                 android:name="android.app.lib_name"

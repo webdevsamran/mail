@@ -66,6 +66,10 @@ android {
     }
 
     buildTypes {
+        // An app of its own, so it goes beside Flectar Mail on a phone.
+        getByName("debug") {
+            applicationIdSuffix = ".swipetest"
+        }
         getByName("release") {
             isDebuggable = false
             isMinifyEnabled = false
