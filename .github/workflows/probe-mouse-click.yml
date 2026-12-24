@@ -1,0 +1,190 @@
+name: Probe a mouse click on Android
+
+# Temporary, never merged. Clicks in the app before and after the fix for #1497
+# with a mouse and a touchpad made in the kernel of the emulator.
+# The app is built with the whole fix. The ones to compare it with come from the
+# run in probe/old-run.txt. A run ID in probe/apk-run.txt reuses all apps of that
+# run.
+on:
+  push:
+    branches:
+      - probe/mouse-is-no-finger
+      - probe/mouse-is-no-finger-36
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: probe-mouse-${{ github.run_id }}
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      apk-run: ${{ steps.read.outputs.run }}
+      phones: ${{ steps.read.outputs.phones }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - id: read
+        run: |
+          echo "run=$(tr -dc 0-9 < probe/apk-run.txt)" >> "$GITHUB_OUTPUT"
+          echo "phones=$(tr -d '\n' < probe/phones.json)" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build the apps
+    needs: plan
+    if: ${{ needs.plan.outputs.apk-run == '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CARGO_BUILD_JOBS: "4"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_STRIP: debuginfo
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          toolchain: stable
+          targets: x86_64-linux-android
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+        with:
+          cache-read-only: true
+      - name: Resolve Maven Central from its Google mirror
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/central-mirror.gradle <<'GRADLE'
+          def mirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
+          def useMirror = { repositories ->
+              repositories.withType(MavenArtifactRepository).configureEach { repository ->
+                  if (repository.url.host == 'repo.maven.apache.org') {
+                      repository.url = mirror
+                  }
+              }
+          }
+          beforeSettings { settings ->
+              useMirror(settings.pluginManagement.repositories)
+              useMirror(settings.dependencyResolutionManagement.repositories)
+          }
+          GRADLE
+      - name: Configure Android NDK compiler
+        run: |
+          ndk="$ANDROID_NDK_LATEST_HOME"
+          toolchain="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          test -x "$toolchain/x86_64-linux-android26-clang"
+          {
+            echo "ANDROID_NDK_ROOT=$ndk"
+            echo "ANDROID_NDK_HOME=$ndk"
+            echo "ANDROID_NDK_TOOLCHAIN=$toolchain"
+            echo "CC_x86_64_linux_android=$toolchain/x86_64-linux-android26-clang"
+            echo "CXX_x86_64_linux_android=$toolchain/x86_64-linux-android26-clang++"
+            echo "AR_x86_64_linux_android=$toolchain/llvm-ar"
+            echo "CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER=$toolchain/x86_64-linux-android26-clang"
+          } >> "$GITHUB_ENV"
+      - name: Build the helpers
+        run: |
+          platform=$(ls -d "$ANDROID_HOME"/platforms/android-* | sort -V | tail -n 1)
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          mkdir -p probe-build/classes
+          javac --release 11 -cp "$platform/android.jar" -d probe-build/classes probe/Pointer.java
+          "$tools/d8" --min-api 26 --output probe-build/pointer.jar probe-build/classes/*.class
+          "$ANDROID_NDK_TOOLCHAIN/x86_64-linux-android26-clang" -O2 -Wall -Wextra -Werror \
+            -o probe-build/pointer probe/pointer.c
+          rm -r probe-build/classes
+          ls -l probe-build
+      # The app draws at a usable speed with its libraries optimized. One look
+      # is enough, so the second library is a copy of the first.
+      - name: Build the app with the whole fix
+        run: |
+          printf '[profile.dev.package."*"]\nopt-level = 2\n' >> ~/.cargo/config.toml
+          sed -i 's/^build --features look-material$/:/' scripts/build-android-libraries.sh
+          jni_dir=target/android/gradle-jni/x86_64
+          apks=target/android/gradle/app/outputs/apk
+          ./scripts/ci-build-scope.sh bash scripts/build-android-libraries.sh \
+            "$ANDROID_NDK_TOOLCHAIN" "$jni_dir" --target x86_64-linux-android --debug
+          python3 scripts/stage-pdfium.py android-x64 "$jni_dir" --cache target/pdfium-downloads
+          ./platform/android/gradle/gradlew --no-daemon -p platform/android/gradle \
+            :app:assembleDebug :app:assembleDebugAndroidTest
+          cp "$apks/debug/app-debug.apk" probe-build/after.apk
+          cp "$apks/androidTest/debug/app-debug-androidTest.apk" probe-build/tests.apk
+      # The app without the fix, and with all of it but the commit for another
+      # keyboard (four.apk).
+      - name: Take the apps to compare with from an earlier run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          old=$(tr -dc 0-9 < probe/old-run.txt)
+          for _ in $(seq 60); do
+            gh run download "$old" --repo "$GITHUB_REPOSITORY" --name apps --dir old && break
+            sleep 30
+          done
+          mv old/before.apk probe-build/
+          mv old/after.apk probe-build/four.apk
+          ls -l probe-build
+          sha256sum probe-build/*
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: apps
+          path: probe-build
+          retention-days: 2
+          compression-level: 1
+
+  probe:
+    name: Click on API ${{ matrix.api }}${{ matrix.only && format(', {0}', matrix.only) || '' }}
+    needs: [plan, build]
+    if: ${{ !cancelled() && needs.plan.outputs.phones != '[]' && (needs.build.result == 'success' || needs.plan.outputs.apk-run != '') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.phones) }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: apps
+          path: apps
+          run-id: ${{ needs.plan.outputs.apk-run || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Install OCR
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update
+          sudo apt-get install -y tesseract-ocr python3-pil
+      - name: Enable Android emulator acceleration
+        run: sudo chmod a+rw /dev/kvm
+      - name: Click
+        env:
+          PROBE_ONLY: ${{ matrix.only }}
+          TEST_APK: ${{ matrix.only == '' && 'apps/tests.apk' || '' }}
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 4096M
+          disk-size: 4096M
+          disable-animations: true
+          script: /usr/bin/python3 probe/probe.py out apps/pointer apps/pointer.jar apps/${{ matrix.before }} apps/after.apk
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: probe-${{ matrix.api }}${{ matrix.only && format('-{0}', matrix.only) || '' }}
+          path: out
+          retention-days: 2

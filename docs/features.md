@@ -123,11 +123,15 @@ opened in tabs, forwarded as attachments or snoozed.
 In the minimal layout, arrow keys highlight messages and **Enter** opens them;
 **Escape** or **F6** returns to the list.
 
-Android's back gesture or button goes back one step: from a message to the
-list, out of Settings, a drawer or a dialog, or up a folder in Files. From the
-list it leaves the app, as Android apps do. A mouse's back button does the
-same on a desktop and closes the open message, and its forward button opens
-that message again.
+Android's back gesture or button goes back one step: out of a selection, from
+a message to the list, out of Settings, a drawer or a dialog, or up a folder in
+Files. From the list it leaves the app, as Android apps do. A mouse's back
+button does the same on a desktop and closes the open message, and its forward
+button opens that message again.
+
+On an iPhone, swipe in from the left edge of the screen to go back from a
+message, a contact, a file or an event's details, or up a folder in Files. In
+the mail list the swipe brings in the folders, and in Settings its sections.
 
 Lists start with the newest mail. To read a mailbox from its oldest mail
 instead, choose **Oldest first** from the filter button next to the search
@@ -532,6 +536,15 @@ then the chosen account's addresses. An account keeps up to 1,000. Past ten, the
 menu's **Choose another address…** and Settings' **Default sender identity**
 open a picker that finds an address by its name or address as you type, and
 Settings lists 50 at a time with a search for the others.
+
+Recipients see a name next to the address your mail comes from. Your sign-in
+address takes the one your provider gives, such as your Google account's name.
+To send with another, choose **Edit** next to the address on the **Signatures**
+tab and type it. Leave the field empty to use your provider's again. Flectar
+Mail Sync takes the name you choose to your other devices. The account's name in
+lists and the names of your other addresses stay as they are. Outlook, Microsoft
+365 and Exchange accounts don't offer this, since Microsoft sends their mail
+with the name on your Microsoft account or the one your organization gives you.
 
 New messages start from the account whose mailbox, folder or label you're
 viewing. In a view across accounts, such as the unified Inbox or a profile, they
@@ -984,6 +997,7 @@ New repeating events keep their local time zone across daylight-saving changes.
 The description supports fonts, sizes, bold, italic, underline, strikethrough,
 colors, lists and links, with undo and redo. These fields, including reminders,
 stay in the dialog until **Save** or **Create**; **Cancel** discards them.
+Flectar Mail asks before it closes with changes that aren't saved.
 Changing only reminders is private: it does not reschedule the meeting or
 send guests an updated invitation. Outlook calendars support one reminder
 and up to 999 counted occurrences; unsupported values show an error instead
@@ -1033,6 +1047,16 @@ The Files view browses JMAP and WebDAV storage, searches mail attachments, keeps
 files offline, and previews PDFs, images and text. Under the name of each file
 and folder in your storage it says what that is, such as **PDF document** or
 **PNG image**, and the day it last changed.
+
+A file you download from a message or from the Files view gets a name that works
+on every system. The characters `< > : " / \ | ? *` become `_`, so
+`FT 2026/00123.pdf` is offered as `FT 2026_00123.pdf`. A long gap becomes one
+space, characters that change the direction of text are taken out, and so are
+invisible ones that no word or emoji needs, and dots at the start and the end.
+Names that Windows keeps for devices, such as `NUL.txt`, start with `_`. A name
+over 200 bytes gets shorter and keeps its extension. An attachment of a common
+type, such as a PDF or a PNG image, gets its usual extension if it has none. On
+Windows, a shell file such as a `.lnk` or a `.url` gets `.download` added.
 
 Outlook sometimes sends a message's files packed in one `winmail.dat`
 attachment. Opening the message unpacks it, up to 16 MB in all, and lists the
@@ -1813,13 +1837,13 @@ adds one at the same time. It doesn't save in hidden folders, in the folders
 where apps keep their settings, in the folders where the system finds programs
 (the folders on PATH and the autostart folders), or in its own. The new file
 never gets permission to run as a program. Windows has no such permission, so
-there a program such as an `.exe` or a `.bat` gets `.download` added. The name
-also follows the rules of the files you save: characters that change the
-direction of text are taken out, and on Windows a shell file such as a `.lnk`
-or a `.url` gets `.download` added. The attachments of drafts and encrypted
-messages are withheld. A saved file comes from the sender, so examine
-it before you open it. The Flatpak can save only in folders that you share with
-it, and its error tells the agent how you share a folder.
+there a program such as an `.exe` or a `.bat` gets `.download` added, and so
+does a shell file such as a `.lnk` or a `.url`. Characters that change the
+direction of text are taken out of the name. The agent chose the rest of it, so
+it stays as it is, and a name that no file can have is refused. The attachments
+of drafts and encrypted messages are withheld. A saved file comes from the
+sender, so examine it before you open it. The Flatpak can save only in folders
+that you share with it, and its error tells the agent how you share a folder.
 
 With Write drafts on, agents can also save plain-text drafts, new messages or
 replies, in Drafts for you to check and send yourself. An agent can change its

@@ -649,6 +649,12 @@ pub struct AccountSettings {
     /// authenticated account address remains the account/login identity.
     #[serde(default)]
     pub default_sender_email: Option<String>,
+    /// The name people see next to the sign-in address in mail from it, as
+    /// the user chose it (#1219). `None` sends with the name the provider
+    /// gives, if any. Always written, null too, as Flectar Mail Sync carries
+    /// a field a record leaves out over from the copy it replaces.
+    #[serde(default)]
+    pub sender_name: Option<String>,
     #[serde(default)]
     pub sent_copy_policy: SentCopyPolicy,
     /// POP3 accounts only.
@@ -790,6 +796,7 @@ impl AccountSettings {
             security: Default::default(),
             connection,
             default_sender_email: None,
+            sender_name: None,
             sent_copy_policy: SentCopyPolicy::Auto,
             keep_on_server: KeepOnServer::Always,
             message_format: MessageFormat::Formatted,
@@ -5268,6 +5275,9 @@ pub enum CalendarConnectionKind {
     /// A JMAP account's server, which offers its calendars
     /// (draft-ietf-jmap-calendars). It comes and goes with that offer.
     Jmap,
+    /// An Exchange account's mailbox, whose calendars sync over Exchange Web
+    /// Services as its mail does (#809). It comes and goes with the account.
+    Exchange,
 }
 
 impl CalendarConnectionKind {
@@ -5277,6 +5287,7 @@ impl CalendarConnectionKind {
             Self::Generic => "generic",
             Self::Microsoft => "microsoft",
             Self::Jmap => "jmap",
+            Self::Exchange => "exchange",
         }
     }
 
@@ -5286,6 +5297,7 @@ impl CalendarConnectionKind {
             "generic" => Some(Self::Generic),
             "microsoft" => Some(Self::Microsoft),
             "jmap" => Some(Self::Jmap),
+            "exchange" => Some(Self::Exchange),
             _ => None,
         }
     }

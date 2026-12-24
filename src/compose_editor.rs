@@ -1210,12 +1210,15 @@ impl CosmicComposeEditor {
                 && (x - px).abs() <= MULTI_CLICK_DISTANCE
                 && (y - py).abs() <= MULTI_CLICK_DISTANCE
         });
+        let gap = self.last_pointer_down.map(|(at, _, _)| now.duration_since(at).as_millis());
         self.last_pointer_down = Some((now, x, y));
-        if repeated {
+        let count = if repeated {
             self.click_count.saturating_add(1).min(3)
         } else {
             1
-        }
+        };
+        tracing::info!("editor press count {count} gap {gap:?}");
+        count
     }
 }
 
