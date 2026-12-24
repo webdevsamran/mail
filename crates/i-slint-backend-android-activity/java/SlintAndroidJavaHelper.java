@@ -502,14 +502,21 @@ class SlintInputView extends View {
 
     public SlintInputView(Context context) {
         super(context);
-        setFocusable(true);
-        setFocusableInTouchMode(true);
+        // Out of the focus order until a text input wants the keyboard: a focused text editor makes Android show
+        // the keyboard by itself when a window of the app gets focus, and without touch mode (a D-pad, a hardware
+        // keyboard, Android TV) the view gets the focus without a touch.
+        setFocusable(false);
         mEditable = new SlintEditable();
     }
 
     @Override
     public boolean onCheckIsTextEditor() {
         return true;
+    }
+
+    void setKeyboardWanted(boolean wanted) {
+        setFocusable(wanted);
+        setFocusableInTouchMode(wanted);
     }
 
     @Override
@@ -802,19 +809,12 @@ public class SlintAndroidJavaHelper {
         mActivity.addContentView(mInputView, params);
         View rootView = rootView();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            rootView.setOnApplyWindowInsetsListener((v, insets) -> dispatchInsets(insets));
+            InsetsListener listener = new InsetsListener();
+            rootView.setOnApplyWindowInsetsListener(listener);
             // Attach the IME animation callback to the input view rather than the
             // decor root: some OEM ROMs fail to render the IME surface when an
             // animation callback is installed on the window's root view.
-            mInputView.setWindowInsetsAnimationCallback(
-                    new WindowInsetsAnimation.Callback(
-                            WindowInsetsAnimation.Callback.DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
-                        @Override
-                        public WindowInsets onProgress(WindowInsets insets,
-                                List<WindowInsetsAnimation> runningAnimations) {
-                            return dispatchInsets(insets);
-                        }
-                    });
+            mInputView.setWindowInsetsAnimationCallback(listener);
         } else {
             rootView.getViewTreeObserver().addOnGlobalLayoutListener(this::dispatchLayoutInsets);
         }
@@ -842,6 +842,76 @@ public class SlintAndroidJavaHelper {
                 insets.getInsets(WindowInsets.Type.systemBars()),
                 insets.getInsets(WindowInsets.Type.displayCutout()));
         return new Rect(safeArea.left, safeArea.top, safeArea.right, safeArea.bottom);
+    }
+
+    /**
+     * Android reports the insets as they will be after an animation before its first
+     * step, and Slint's own thread can draw a frame with them. So they wait until the
+     * animation has run, as in Compose's WindowInsets.android.kt.
+     */
+    private final class InsetsListener extends WindowInsetsAnimation.Callback
+            implements View.OnApplyWindowInsetsListener, Runnable {
+        // An animation is about to start, and the next insets are its end.
+        private boolean mPrepared;
+        // The types of insets that move.
+        private int mRunning;
+        private WindowInsets mLastInsets;
+
+        InsetsListener() {
+            super(DISPATCH_MODE_CONTINUE_ON_SUBTREE);
+        }
+
+        @Override
+        public WindowInsets onApplyWindowInsets(View view, WindowInsets insets) {
+            mLastInsets = insets;
+            if (mPrepared) {
+                // Android 11 doesn't tell of an animation that is canceled before its start.
+                if (Build.VERSION.SDK_INT == Build.VERSION_CODES.R) {
+                    view.post(this);
+                }
+            } else if (mRunning == 0) {
+                dispatchInsets(insets);
+            }
+            return insets;
+        }
+
+        @Override
+        public void run() {
+            if (mPrepared) {
+                mPrepared = false;
+                mRunning = 0;
+                dispatchInsets(mLastInsets);
+            }
+        }
+
+        @Override
+        public void onPrepare(WindowInsetsAnimation animation) {
+            mPrepared = true;
+        }
+
+        @Override
+        public WindowInsetsAnimation.Bounds onStart(WindowInsetsAnimation animation,
+                WindowInsetsAnimation.Bounds bounds) {
+            mPrepared = false;
+            if (animation.getDurationMillis() != 0) {
+                mRunning |= animation.getTypeMask();
+            }
+            return bounds;
+        }
+
+        @Override
+        public WindowInsets onProgress(WindowInsets insets, List<WindowInsetsAnimation> runningAnimations) {
+            return dispatchInsets(insets);
+        }
+
+        @Override
+        public void onEnd(WindowInsetsAnimation animation) {
+            mPrepared = false;
+            mRunning &= ~animation.getTypeMask();
+            if (mRunning == 0 && mLastInsets != null) {
+                dispatchInsets(mLastInsets);
+            }
+        }
     }
 
     private WindowInsets dispatchInsets(WindowInsets insets) {
@@ -888,6 +958,7 @@ public class SlintAndroidJavaHelper {
 
     public void show_keyboard() {
         mActivity.runOnUiThread(() -> {
+            mInputView.setKeyboardWanted(true);
             mInputView.requestFocus();
             mActivity.getSystemService(InputMethodManager.class).showSoftInput(mInputView, 0);
         });
@@ -897,6 +968,7 @@ public class SlintAndroidJavaHelper {
         mActivity.runOnUiThread(() -> {
             mActivity.getSystemService(InputMethodManager.class)
                     .hideSoftInputFromWindow(mInputView.getWindowToken(), 0);
+            mInputView.setKeyboardWanted(false);
             mInputView.clearFocus();
             mInputView.hideCursor();
         });
