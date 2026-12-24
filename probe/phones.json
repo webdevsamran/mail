@@ -1,0 +1,8 @@
+[{"api": 34, "only": "keyboard", "before": "four.apk"},
+ {"api": 30, "only": "keyboard", "before": "four.apk"},
+ {"api": 36, "only": "keyboard", "before": "four.apk"},
+ {"api": 26, "only": "keyboard", "before": "four.apk"},
+ {"api": 30, "only": "", "before": ""},
+ {"api": 34, "only": "", "before": ""},
+ {"api": 36, "only": "", "before": ""},
+ {"api": 26, "only": "", "before": ""}]

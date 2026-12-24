@@ -24,6 +24,7 @@ mod event_editor;
 mod event_reminders;
 pub mod events;
 pub mod exchange;
+mod exchangecal;
 mod file_io;
 pub mod files;
 pub mod foreground;
@@ -253,6 +254,11 @@ const CALENDAR_ROW_MESSAGES_SQL: &str = "
     UNION ALL SELECT message_id FROM message_calendars";
 const MAX_CACHED_HEADER_BYTES: usize = 256 * 1024;
 const SEND_START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+/// How long [`Core::wait_for_send`] goes on after the first try that reached
+/// no server. The tries about 1, 2, 4 and 8 seconds apart end 15 seconds
+/// after it on average and 19 at the latest, and the one after them comes
+/// 23 seconds after it at the earliest.
+const UNREACHED_SEND_LIMIT_MS: i64 = 20_000;
 const SEND_STATUS_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
 
 #[cfg(test)]
@@ -1918,7 +1924,7 @@ impl Core {
                     }
                 };
                 for cfg in configs {
-                    core.spawn_actor(cfg).await;
+                    core.spawn_actor_unless_running(cfg).await;
                 }
                 match core.db.read(|conn| repo::local::id(conn)).await {
                     Ok(Some(account_id)) => core.spawn_local_actor(account_id).await,
@@ -2233,6 +2239,18 @@ impl Core {
             tracing::warn!(account_id, %error, "could not release what a stopped worker was doing");
             Vec::new()
         })
+    }
+
+    /// Starts the account's worker unless it runs already, as for an account
+    /// that was added before the start. A second worker would replace the
+    /// first one while it works, and stop its download of older mail.
+    async fn spawn_actor_unless_running(&self, cfg: AccountConfig) {
+        let _swap = self.worker_swap_lock.lock().await;
+        let mut handles = self.handles.write().await;
+        if let std::collections::hash_map::Entry::Vacant(entry) = handles.entry(cfg.id) {
+            events::sync_diagnostic("spawn_worker", Some(cfg.id), "starting");
+            entry.insert(spawn_account(self.sync_ctx(), cfg));
+        }
     }
 
     /// Starts local mail's worker unless it runs already.
@@ -8890,19 +8908,19 @@ impl Core {
     }
 
     pub async fn cancel_send(&self, action_id: i64) -> Result<bool> {
-        let draft_id: Option<i64> = self
+        let action: Option<(i64, Option<i64>)> = self
             .db
             .read(move |conn| {
                 Ok(conn
                     .query_row(
-                        "SELECT message_id FROM pending_actions WHERE id = ?1",
+                        "SELECT account_id, message_id FROM pending_actions WHERE id = ?1",
                         [action_id],
-                        |row| row.get(0),
+                        |row| Ok((row.get(0)?, row.get(1)?)),
                     )
-                    .optional()?
-                    .flatten())
+                    .optional()?)
             })
             .await?;
+        let draft_id = action.and_then(|(_, draft_id)| draft_id);
         let cancelled = if self
             .db
             .read(move |conn| repo::actions::is_held_on_server(conn, action_id))
@@ -8915,6 +8933,16 @@ impl Core {
                 .write(move |conn| repo::actions::try_cancel(conn, action_id))
                 .await?
         };
+        if let Some((account_id, _)) = action {
+            let pace = self.pace.account(account_id);
+            if cancelled {
+                pace.forget_send(action_id);
+            } else {
+                // A try may be under way. If it reaches no server,
+                // `wait_for_send` takes the message back then.
+                pace.want_send_back(action_id);
+            }
+        }
         if cancelled {
             self.bus.emit(CoreEvent::SendPermissionsChanged);
         }
@@ -9326,12 +9354,15 @@ impl Core {
     ///
     /// The pending-action queue remains the durable owner of delivery, but an
     /// interactive composer needs a stronger answer than "the action was
-    /// queued". If the first delivery attempt fails, cancel its scheduled
-    /// retry before returning the error so an editable preserved draft cannot
-    /// also be delivered later behind the user's back.
+    /// queued". If a delivery attempt fails, cancel its scheduled retry before
+    /// returning the error so an editable preserved draft cannot also be
+    /// delivered later behind the user's back. Only a message that reached no
+    /// server gets a few more tries first, as the network is often back a
+    /// moment after a device wakes.
     pub async fn wait_for_send(&self, action_id: i64) -> Result<()> {
         let observed_at = now_ms();
         let mut permissions = None;
+        let mut first_unreached = None;
         loop {
             let status = self
                 .db
@@ -9340,7 +9371,7 @@ impl Core {
                         .query_row(
                             &format!(
                                 "SELECT kind, state, last_error, not_before,
-                                        {}, {}
+                                        {}, {}, account_id
                                  FROM pending_actions WHERE id = ?1",
                                 repo::actions::SEND_TAKEN,
                                 repo::graph_sends::WAITS_FOR_PERMISSION
@@ -9354,13 +9385,15 @@ impl Core {
                                     row.get::<_, Option<i64>>(3)?,
                                     row.get::<_, bool>(4)?,
                                     row.get::<_, bool>(5)?,
+                                    row.get::<_, i64>(6)?,
                                 ))
                             },
                         )
                         .optional()?)
                 })
                 .await?;
-            let Some((kind, state, last_error, not_before, taken, needs_permission)) = status
+            let Some((kind, state, last_error, not_before, taken, needs_permission, account_id)) =
+                status
             else {
                 return Err(CoreError::NotFound("send action".into()));
             };
@@ -9400,7 +9433,11 @@ impl Core {
                 // cancellation normally wins immediately; if another worker
                 // did claim it, keep observing that definitive attempt.
                 "pending" if last_error.is_some() => {
-                    if self.cancel_send(action_id).await? {
+                    let now = now_ms();
+                    let next = not_before.map_or(now, |at| at.max(now));
+                    let tries_again = self.pace.account(account_id).is_send_unreached(action_id)
+                        && next - *first_unreached.get_or_insert(now) <= UNREACHED_SEND_LIMIT_MS;
+                    if !tries_again && self.cancel_send(action_id).await? {
                         return Err(CoreError::Other(last_error.unwrap()));
                     }
                 }
@@ -10307,6 +10344,8 @@ impl Core {
                 let mut recipients = detail.to;
                 recipients.extend(detail.cc);
                 recipients.extend(serde_json::from_str::<Vec<Address>>(&bcc)?);
+                // Said now, while the person is there to correct it.
+                crate::mime::check_addresses(&recipients)?;
                 let sender = detail.from.email;
                 if repo::sender_identities::get_verified(conn, detail.account_id, &sender)?
                     .is_none()
@@ -10805,28 +10844,19 @@ impl Core {
         mime_type: Option<&str>,
         bytes: &[u8],
     ) -> Result<String> {
-        let mut safe_name = safe_filename(
+        let safe_name = attachment_file_name(
             &name
                 .map(|name| crate::mime::shown_attachment_name(&name))
                 .unwrap_or_else(|| crate::mime::unnamed_attachment_name(attachment_id)),
+            mime_type,
         );
-        // Invites and other body parts often carry no filename; give the temp
-        // file an extension from its MIME type so opening it hands off to the
-        // right app (a `text/calendar` part becomes `*.ics`, not a bare name
-        // the OS opens in a text editor or refuses to open at all).
-        if std::path::Path::new(&safe_name).extension().is_none()
-            && let Some(ext) = mime_type.and_then(ext_for_mime)
-        {
-            safe_name.push('.');
-            safe_name.push_str(ext);
-        }
         let dir =
             attachment_cache_dir(&self.db, &self.paths, account_id, message_id, attachment_id)
                 .await?;
         tokio::fs::create_dir_all(&dir).await?;
         let path = dir.join(&safe_name);
-        // Defense in depth: `safe_filename` guarantees a single path component,
-        // so the write lands directly inside the per-attachment directory.
+        // Defense in depth: `attachment_file_name` guarantees a single path
+        // component, so the write lands directly inside the per-attachment directory.
         // Refuse rather than write if that invariant ever regresses.
         if path.parent() != Some(dir.as_path()) {
             return Err(CoreError::Other(
@@ -13109,13 +13139,18 @@ impl Core {
         account_id: i64,
         meeting: &calendar_mail::Cancelled,
     ) -> Result<()> {
-        let account = self
+        let (account, identities) = self
             .db
-            .read(move |conn| repo::accounts::get(conn, account_id))
-            .await?
-            .ok_or_else(|| CoreError::NotFound("account".into()))?;
+            .read(move |conn| {
+                Ok((
+                    repo::accounts::get(conn, account_id)?,
+                    repo::sender_identities::list(conn, account_id)?,
+                ))
+            })
+            .await?;
+        let account = account.ok_or_else(|| CoreError::NotFound("account".into()))?;
         let organizer = Address {
-            name: account.display_name.clone(),
+            name: sender_identities::sign_in_name(&identities, account.display_name.as_deref()),
             email: account.email.clone(),
         };
         let title = meeting
@@ -13845,10 +13880,16 @@ impl Core {
             .await?
             .ok_or_else(|| CoreError::NotFound("calendar connection".into()))?;
         // A JMAP account's calendars come and go with what its server
-        // offers, and pausing them stops their sync.
+        // offers, and an Exchange account's with the account, as its mail
+        // finds them each pass. Pausing them stops their sync.
         if connection.kind == CalendarConnectionKind::Jmap {
             return Err(CoreError::Other(
                 "the calendars of a JMAP account can be paused, not removed".into(),
+            ));
+        }
+        if connection.kind == CalendarConnectionKind::Exchange {
+            return Err(CoreError::Other(
+                "the calendars of an Exchange account can be paused, not removed".into(),
             ));
         }
         let account_id = connection.account_id;
@@ -17043,6 +17084,26 @@ fn ext_for_mime(mime: &str) -> Option<&'static str> {
     )
 }
 
+/// The file name that an attachment named `name` is stored and saved under on
+/// every system: the shown name without what a file system refuses, at most
+/// 206 bytes long. A name without an extension, as invites and other body parts
+/// often have, gets the one of `mime_type`, so that the file opens in the right
+/// app.
+pub fn attachment_file_name(name: &str, mime_type: Option<&str>) -> String {
+    let mut file_name = safe_filename(&crate::mime::without_bidi_controls(name));
+    if std::path::Path::new(&file_name).extension().is_none()
+        && let Some(extension) = mime_type.and_then(ext_for_mime)
+    {
+        // `.pdf`, which lost its dot, was an extension alone.
+        if file_name.eq_ignore_ascii_case(extension) {
+            file_name = "attachment".to_owned();
+        }
+        file_name.push('.');
+        file_name.push_str(extension);
+    }
+    file_name
+}
+
 /// Reduce a sender-supplied attachment name to a single, inert file name that is
 /// safe to `join` onto a directory on every platform. The result holds no path
 /// separator, drive prefix, or other character an OS reads as path structure, so
@@ -17050,15 +17111,37 @@ fn ext_for_mime(mime: &str) -> Option<&'static str> {
 /// `dir`.
 ///
 /// Windows rules are applied on every platform because the attachment cache is
-/// shared across them. In particular `:` must go: on Windows `dir.join("C:x")`
+/// shared across them, and a saved file can go on to a drive or a share that
+/// follows them. In particular `:` must go: on Windows `dir.join("C:x")`
 /// drops `dir` and resolves against drive C, which would let a sender-chosen
 /// name escape the cache. The reserved device names (`CON`, `NUL`, `COM1`, ...)
 /// cannot be opened as files on Windows either, so they are defused too.
 /// Stripping all of this unconditionally keeps one portable cache layout.
+///
+/// A run of blanks becomes one character, a space for a line break. Folded
+/// headers leave line breaks in names, and a long gap would push the extension
+/// out of view. Invisible characters go, but for those that shape the words
+/// and emoji they stand in, which only go after a blank.
 fn safe_filename(name: &str) -> String {
+    // The start counts as one, so that such characters alone are no name.
+    let mut after_blank = true;
     let cleaned: String = name
         .chars()
+        .filter(|&c| {
+            if shapes_words(c) {
+                return !after_blank;
+            }
+            if crate::mailto::is_invisible_format(c) {
+                return false;
+            }
+            let repeated = after_blank && is_blank(c);
+            after_blank = is_blank(c);
+            !repeated
+        })
         .map(|c| {
+            if matches!(c, '\t'..='\r' | '\u{85}' | '\u{2028}' | '\u{2029}') {
+                return ' ';
+            }
             // `/ \`: path separators. `:`: Windows drive and NTFS stream prefix.
             // `< > " | ? *`: Windows wildcard/redirect characters. `\0` and the
             // other control characters: rejected by filesystems and unsafe to
@@ -17086,6 +17169,39 @@ fn safe_filename(name: &str) -> String {
     }
 }
 
+/// Whether `c` shows as a gap: whitespace, the Hangul fillers and the empty
+/// Braille cell.
+fn is_blank(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '\u{115F}' | '\u{1160}' | '\u{2800}' | '\u{3164}' | '\u{FFA0}'
+        )
+}
+
+/// Whether `c` is invisible by itself but can belong to the word or emoji it
+/// stands in: the joiners of Persian and Hindi, the Mongolian vowel separator,
+/// variation selectors, the tags of flags, and the rest of Unicode's
+/// `Default_Ignorable_Code_Point` that `mailto::is_invisible_format` leaves.
+/// The interlinear annotation characters U+FFF9 to U+FFFB and the object
+/// replacement character U+FFFC, which many fonts draw as nothing, count too.
+fn shapes_words(c: char) -> bool {
+    matches!(
+        c,
+        '\u{034F}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
+            | '\u{200C}'..='\u{200D}'
+            | '\u{2065}'
+            | '\u{206A}'..='\u{206F}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FFF0}'..='\u{FFFC}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E0FFF}'
+    )
+}
+
 /// Longest cached attachment name, in bytes. File systems allow 255 bytes per
 /// name (ext4, APFS) or 255 UTF-16 code units (NTFS), and a UTF-8 byte count is
 /// never smaller than the UTF-16 length. The cap leaves room for the 26 bytes
@@ -17094,7 +17210,9 @@ fn safe_filename(name: &str) -> String {
 const MAX_FILENAME_BYTES: usize = 200;
 
 /// Shorten `name` to at most `max` bytes on a character boundary, keeping an
-/// extension of up to 16 bytes so the file still opens in the right app.
+/// extension of up to 16 bytes so the file still opens in the right app. A
+/// longer one is cut, and what is left must not read as another extension: the
+/// cut could turn `.executable-notes-of-may` into `.exe`. So no dot stays.
 fn truncate_filename(name: &str, max: usize) -> String {
     if name.len() <= max {
         return name.to_owned();
@@ -17105,14 +17223,14 @@ fn truncate_filename(name: &str, max: usize) -> String {
             let stem = &stem[..stem.floor_char_boundary(max - extension.len())];
             format!("{stem}{extension}")
         }
-        _ => name[..name.floor_char_boundary(max)].to_owned(),
+        _ => name[..name.floor_char_boundary(max)].replace('.', "_"),
     }
 }
 
 /// Trim the leading and trailing dots and spaces Windows silently drops from a
-/// file name, falling back to a fixed name when nothing usable is left.
+/// file name, and other blanks, falling back to a fixed name when nothing usable is left.
 fn trim_filename_edges(name: &str) -> String {
-    let trimmed = name.trim_matches(['.', ' ']);
+    let trimmed = name.trim_matches(|c| c == '.' || is_blank(c));
     if trimmed.is_empty() {
         "attachment".to_owned()
     } else {
@@ -17154,7 +17272,100 @@ fn is_reserved_device_name(name: &str) -> bool {
 
 #[cfg(test)]
 mod safe_filename_tests {
-    use super::{is_reserved_device_name, safe_filename};
+    use super::{attachment_file_name, is_reserved_device_name, safe_filename};
+
+    #[test]
+    fn attachment_names_keep_their_extension() {
+        for (name, mime_type, file_name) in [
+            ("FT 2026/00123.pdf", None, "FT 2026_00123.pdf"),
+            ("dir\\sub/invoice.pdf", None, "dir_sub_invoice.pdf"),
+            ("Re: offer?.docx", None, "Re_ offer_.docx"),
+            ("invoice_\u{202E}fdp.exe", None, "invoice_fdp.exe"),
+            // A name with an extension keeps it, whatever the type says.
+            ("report.pdf", Some("text/plain"), "report.pdf"),
+            ("scan", Some("application/pdf"), "scan.pdf"),
+            (
+                "invite",
+                Some("text/calendar; method=REQUEST"),
+                "invite.ics",
+            ),
+            ("data", Some("application/octet-stream"), "data"),
+            ("data", None, "data"),
+            (".pdf", Some("application/pdf"), "attachment.pdf"),
+        ] {
+            assert_eq!(attachment_file_name(name, mime_type), file_name, "{name:?}");
+        }
+        let longest = attachment_file_name(&format!("NUL.{}", "b".repeat(300)), Some("image/webp"));
+        assert!(
+            longest.len() <= 206 && longest.ends_with(".webp"),
+            "{longest}"
+        );
+    }
+
+    #[test]
+    fn whitespace_does_not_hide_the_extension() {
+        assert_eq!(
+            safe_filename("report\r\n\t2026.pdf"),
+            "report 2026.pdf",
+            "a folded header"
+        );
+        let padded = format!("invoice.pdf{}.exe", " \u{a0}\u{2003}".repeat(40));
+        assert_eq!(safe_filename(&padded), "invoice.pdf .exe");
+        for (gap, left) in [
+            ("\u{200B} ", " "),
+            ("\u{200C} ", "\u{200C} "),
+            ("\u{200D} ", "\u{200D} "),
+            ("\u{FEFF}\u{AD} ", " "),
+            (" \u{FE0F}", " "),
+            (" \u{E0020}\u{34F}", " "),
+            (" \u{FFF0}", " "),
+            (" \u{FFFC}", " "),
+            (" \u{180E}", " "),
+            ("\u{2800}", "\u{2800}"),
+            ("\u{3164}", "\u{3164}"),
+            ("\u{115F}\u{1160}", "\u{115F}"),
+            ("\u{FFA0} ", "\u{FFA0}"),
+        ] {
+            let padded = format!("invoice.pdf{}.exe", gap.repeat(45));
+            assert_eq!(
+                safe_filename(&padded),
+                format!("invoice.pdf{left}.exe"),
+                "{gap:?}"
+            );
+        }
+        // These belong to the words and the emoji they stand in.
+        for name in [
+            "می\u{200C}خواهم.txt",
+            "क्\u{200D}ष.pdf",
+            "ᠬᠠᠷ\u{180E}ᠠ.doc",
+            "👩\u{200D}💻 ❤\u{FE0F}.png",
+        ] {
+            assert_eq!(safe_filename(name), name);
+        }
+        assert_eq!(safe_filename("a\u{2028}b.txt"), "a b.txt");
+        assert_eq!(
+            safe_filename("資料\u{3000}最終.pdf"),
+            "資料\u{3000}最終.pdf"
+        );
+        assert_eq!(safe_filename("\u{3000}\u{a0}"), "attachment");
+    }
+
+    #[test]
+    fn a_shortened_name_gets_no_other_extension() {
+        // Whatever the cut leaves of an extension that is too long to keep,
+        // also right after `.exe` or before the dot.
+        for length in 180..=205 {
+            let name = format!("{}.executable-notes-of-may", "a".repeat(length));
+            assert!(!safe_filename(&name).contains('.'), "{length}");
+            let name = format!("{}.exe.a-long-tail-of-the-name", "a".repeat(length));
+            assert!(!safe_filename(&name).contains('.'), "{length}");
+        }
+        let program = safe_filename(&format!("invoice.pdf{}.exe", "資".repeat(100)));
+        assert!(
+            program.len() <= 200 && program.ends_with(".exe"),
+            "{program}"
+        );
+    }
 
     #[test]
     fn strips_characters_an_os_reads_as_path_structure() {
@@ -17240,7 +17451,7 @@ mod safe_filename_tests {
 
     #[test]
     fn empty_or_fully_trimmed_names_fall_back() {
-        for name in ["", "   ", "..."] {
+        for name in ["", "   ", "...", "\u{200D}"] {
             assert_eq!(safe_filename(name), "attachment", "{name:?}");
         }
     }
@@ -17264,7 +17475,7 @@ mod safe_filename_tests {
         assert!(accented.len() <= 200, "{accented}");
         // A long tail after the last dot is not an extension worth keeping.
         let tail = safe_filename(&format!("a.{}", "b".repeat(300)));
-        assert!(tail.len() <= 200 && tail.starts_with("a."), "{tail}");
+        assert!(tail.len() <= 200 && tail.starts_with("a_"), "{tail}");
     }
 }
 
@@ -18293,6 +18504,9 @@ impl AnswerRoute {
             Some(CalendarConnectionKind::Microsoft | CalendarConnectionKind::Google) => {
                 Self::Server
             }
+            // Exchange calendars only read for now, so the organizer hears
+            // by mail, and the copy stays in the calendar that holds it.
+            Some(CalendarConnectionKind::Exchange) => Self::Mail { store: false },
             // A JMAP server tells the organizer when asked to, which it is
             // when it schedules for the invited address
             // (draft-ietf-jmap-calendars section 5.9.2). Its reply carries
@@ -18353,7 +18567,7 @@ impl Answering {
             })
             .collect();
         let primary = Address {
-            name: account.display_name.clone(),
+            name: sender_identities::sign_in_name(identities, account.display_name.as_deref()),
             email: account.email.clone(),
         };
         let Some(from_email) = sender_identities::reply_sender(identities, listed.iter()) else {
@@ -19952,6 +20166,47 @@ mod notification_dispatch_tests {
         )
         .await
         .expect("the account workers started");
+    }
+
+    /// An account added before the start keeps its worker: a second one
+    /// would replace it while it works and stop its download of older mail.
+    #[tokio::test]
+    async fn the_start_keeps_the_worker_of_an_account_added_before_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui_with_credentials(
+            Paths::for_tests(tmp.path()),
+            Arc::new(credentials::DevelopmentFileCredentialStore::new(
+                tmp.path().join("passwords.json"),
+            )),
+        )
+        .await
+        .unwrap();
+        core.db
+            .write(|conn| {
+                crate::db::testutil::seed_account(conn);
+                // A local port with no server, so the worker connects nowhere.
+                conn.execute(
+                    "UPDATE accounts SET incoming_host = '127.0.0.1', incoming_port = 9",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let cfg = core
+            .db
+            .read(|conn| repo::accounts::get_config(conn, 1))
+            .await
+            .unwrap()
+            .unwrap();
+        core.spawn_actor(cfg).await;
+        let added = core.handles.read().await[&1].clone();
+
+        core.start_accounts_now().await;
+        assert!(
+            core.handles.read().await[&1].same_worker(&added),
+            "the start replaced the worker of the account"
+        );
     }
 
     #[tokio::test]
@@ -22385,6 +22640,81 @@ mod read_receipt_answer_tests {
             .await
             .unwrap();
         assert_eq!(asked, [true, false]);
+    }
+
+    #[tokio::test]
+    async fn a_request_to_an_address_with_a_broken_part_asks_for_nothing() {
+        let (_temp, core) = core_with_identity().await;
+        // As the stored JSON writes them.
+        for (address, asks) in [
+            (r#"\"a b\"@x.test"#, true),
+            (r#"\"a\"b\"@x.test"#, false),
+            ("a(b@x.test", false),
+        ] {
+            let detail = core
+                .db
+                .write(move |conn| {
+                    let id = seed_request(conn, address, false);
+                    repo::messages::detail(conn, id)
+                })
+                .await
+                .unwrap();
+            assert_eq!(detail.receipt_request.is_some(), asks, "{address}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_message_to_an_address_with_a_broken_part_is_refused_at_once() {
+        let (_temp, core) = core_with_identity().await;
+        let draft_id = core
+            .save_draft(SaveDraftArgs {
+                draft_id: None,
+                account_id: 1,
+                from: None,
+                to: vec![Address {
+                    name: None,
+                    email: r#""a"b"@x.test"#.into(),
+                }],
+                cc: Vec::new(),
+                bcc: Vec::new(),
+                subject: "Plan".into(),
+                body_text: "Hi".into(),
+                body_html: None,
+                mode: "new".into(),
+                in_reply_to_message_id: None,
+                in_reply_to_header: None,
+                attachments: Vec::new(),
+                request_read_receipt: false,
+                importance: Default::default(),
+            })
+            .await
+            .unwrap();
+        let error = core
+            .queue_send(QueueSendArgs {
+                draft_id,
+                send_at: None,
+                remind_at: None,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            r#""a"b"@x.test is not an address a message can go to"#
+        );
+        // The draft is still there to correct, and nothing waits to go out.
+        core.get_draft(draft_id).await.unwrap();
+        let waiting: i64 = core
+            .db
+            .read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT count(*) FROM pending_actions WHERE kind = 'send'",
+                    [],
+                    |row| row.get(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(waiting, 0);
     }
 
     #[tokio::test]
