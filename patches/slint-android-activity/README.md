@@ -25,10 +25,14 @@ Turning a device takes the focus from the window for a moment. Slint then told
 Android that there is no text to edit and hid the keyboard, which didn't always
 come back.
 
+Before the keyboard moves, Android reports where it will be in the end. Slint
+passed that on at once, and what stands above the keyboard could jump to its
+last place for a frame, go back and only then move along.
+
 ## Sources and adaptation
 
 `crates/i-slint-backend-android-activity` is the published 1.19.1 archive,
-revision `5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus five local patches
+revision `5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus six local patches
 and two adapted backports. `0001-back-as-close-request.patch` sends a Back that no
 element takes to the app as a close request, whether it comes as
 `KEYCODE_BACK` or through `OnBackInvokedCallback`, and the activity finishes
@@ -115,6 +119,15 @@ properties before the event loop waits, as `patches/slint-winit` does on the
 desktop. Back over an open question asks the question to close in such a
 handler, and nothing else happens then, so it closed only at the next touch.
 
+`0009-wait-for-the-keyboards-movement.patch` holds back the insets that come
+between `onPrepare` and an animation's first step, which are the ones of its end
+([`WindowInsetsAnimation.Callback`](https://developer.android.com/reference/android/view/WindowInsetsAnimation.Callback)).
+A view draws only after that first step, but Slint draws on a thread of its own.
+Compose waits in the same way
+([`WindowInsets.android.kt`](https://github.com/androidx/androidx/blob/androidx-main/compose/foundation/foundation-layout/src/androidMain/kotlin/androidx/compose/foundation/layout/WindowInsets.android.kt)).
+Android 11 doesn't tell of an animation that is canceled before it starts, so
+there the insets go on right after the layout if none has started by then.
+
 ## Verification and removal
 
 ```sh
@@ -128,22 +141,23 @@ checks the Android manifest patch and that the Android lockfile resolves the
 local crate for Slint 1.19.1.
 
 The [Android tests](../../platform/android/TESTING.md#keyboard-input) exercise
-the Java connection. Drop `0004` and `0005` when a Slint release includes
-both upstream fixes and handles both orders of the key and the end of
-composition. Recheck read-only selection with `0002` and update the host
-tests and the test APK's Java source path when replacing the backend.
+the Java connection. Drop `0004` and `0005` when a Slint release includes both
+upstream fixes and handles both orders of the key and the end of composition.
+Recheck read-only selection with `0002` and update the host tests and the test
+APK's Java source path when replacing the backend.
 
 Drop `0002-read-only-text-menu.patch` together with the core's
 `0006-read-only-selection-updates.patch` when a Slint release places the text
 menu of read-only text. Drop `0003-held-touch-outside-popup.patch` when a Slint
 release leaves a popup open for a touch that Android cancels. Drop
 `0006-keep-the-input-of-a-window-without-the-focus.patch` when a Slint release
-keeps the keyboard of a device that is turned while someone writes, and
+keeps the keyboard of a device that is turned while someone writes,
 `0007-run-change-handlers-before-waiting.patch` when one runs these handlers
-before it waits. When no patch is left, because Flectar Mail also takes
-Back as a key itself, remove the vendored crate, this directory, the manifest
-patch, the root workspace exclusion, the `.gitignore` and `.gitattributes`
-entries, the verifier, its CI step, and its paragraph in
+before it waits, and `0009-wait-for-the-keyboards-movement.patch` when one no
+longer passes on the end of a movement first. When no patch is left, because
+Flectar Mail also takes Back as a key itself, remove the vendored crate, this
+directory, the manifest patch, the root workspace exclusion, the `.gitignore`
+and `.gitattributes` entries, the verifier, its CI step, and its paragraph in
 `THIRD_PARTY_NOTICES.md`. Then update the Android lockfile. The
 `android:enableOnBackInvokedCallback` attribute in `AndroidManifest.xml` stays
 until a Slint release takes one Back press once on Android 16.
