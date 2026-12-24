@@ -137,11 +137,11 @@ export global ComposerUi {
     in-out property <string> editor-preedit-text;
     in-out property <length> quote-top;
     out property <color> editor-text-color: AppTheme.body;
-    out property <color> editor-link-color: AppTheme.accent;
-    out property <color> editor-selection-color: AppTheme.accent;
+    out property <color> editor-link-color: AppTheme.accent-text;
+    out property <color> editor-selection-color: AppTheme.editor-selection;
     // The wavy line under misspelled words, brighter on dark backgrounds.
     out property <color> editor-misspelling-color: AppTheme.dark ? #ff7b63 : AppTheme.destructive;
-    out property <color> editor-selected-text-color: white;
+    out property <color> editor-selected-text-color: AppTheme.on-text-selection;
     // Spelling, for the editor menu: whether it can be checked here and is, the languages to
     // choose from, and the misspelled word the menu opened on with its corrections.
     in property <bool> spelling-available: false;
@@ -202,7 +202,7 @@ export global ComposerUi {
     callback edit-body(string, int, int, string);
     callback update-selection(string, int, int);
     callback history(string);
-    callback editor-pointer-event(float, float, string, bool, bool, bool, bool);
+    callback editor-pointer-event(float, float, string, bool, bool, bool, bool, bool, float, float);
     callback editor-key-event(string, bool, bool, bool, bool) -> bool;
     callback editor-layout-changed();
     callback search-contacts(string, int, bool);
@@ -374,8 +374,8 @@ export component BoundComposer inherits EmailComposer {
     body-edited(body, anchor, cursor, key-text) => { ComposerUi.edit-body(body, anchor, cursor, key-text); }
     selection-changed(body, anchor, cursor) => { ComposerUi.update-selection(body, anchor, cursor); }
     history-requested(direction) => { ComposerUi.history(direction); }
-    editor-pointer-event(x, y, kind, control, shift, alt, meta) => {
-        ComposerUi.editor-pointer-event(x, y, kind, control, shift, alt, meta);
+    editor-pointer-event(x, y, kind, control, shift, alt, meta, touch, window-x, window-y) => {
+        ComposerUi.editor-pointer-event(x, y, kind, control, shift, alt, meta, touch, window-x, window-y);
     }
     editor-key-event(key, control, shift, alt, meta) => {
         ComposerUi.editor-key-event(key, control, shift, alt, meta)

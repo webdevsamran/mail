@@ -5,7 +5,7 @@
 use flectar_mail::{
     AccountRow, AppWindow, CalendarDescription, CalendarEditorCalendars, CalendarEditorForm,
     CalendarEditorTarget, ComposerUi, EmailRow, InstalledFonts, MailListEntry, MailListNavigation,
-    MailNavigationTarget, MotionSettings, SearchChoice, TabRow, TabsUi,
+    MailNavigationTarget, MotionSettings, SearchChoice, SwipeSettings, TabRow, TabsUi,
 };
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
@@ -787,6 +787,55 @@ fn without_a_font_list_a_font_chosen_elsewhere_is_a_choice() {
     app.hide().unwrap();
 }
 
+/// Swipes work in the phone layout's list, so Settings has them there, and
+/// a search finds them there too.
+#[test]
+fn phones_choose_what_each_swipe_does() {
+    let (app, window) = window(390, 844);
+    app.on_settings_search_matches(|haystack, query| {
+        haystack
+            .to_lowercase()
+            .contains(&query.trim().to_lowercase())
+    });
+    let swipes = app.global::<SwipeSettings>();
+    swipes.set_left("snooze".into());
+    let chosen = Rc::new(RefCell::new(Vec::new()));
+    let log = chosen.clone();
+    swipes.on_choose(move |left, right| {
+        log.borrow_mut().push((left.to_string(), right.to_string()));
+    });
+    let draw = show(&window, &app);
+    app.set_settings_tab("General".into());
+    app.invoke_open_settings();
+    app.set_settings_general_tab(1);
+    draw();
+
+    // One further down the list than each side's own.
+    for value in ["Snooze", "Mark as read or unread"] {
+        let select = select_showing(&app, value).unwrap_or_else(|| panic!("no {value:?}"));
+        select.accessible_action(&AccessibilityAction::Default);
+        draw();
+        key(&app, Key::DownArrow);
+        key(&app, Key::Return);
+        draw();
+    }
+    let chosen = chosen.borrow();
+    let expected = [("spam", "toggle_read"), ("snooze", "toggle_star")];
+    assert_eq!(
+        *chosen,
+        expected.map(|(left, right)| (left.to_owned(), right.to_owned()))
+    );
+
+    search_settings(&app, "gesture");
+    draw();
+    assert!(shown(&app, "Swipe left"));
+    app.window().set_size(slint::PhysicalSize::new(1320, 800));
+    let draw = show(&window, &app);
+    draw();
+    assert!(!shown(&app, "Swipe left"));
+    app.hide().unwrap();
+}
+
 /// Types `query` into Settings' search, in place of what it held.
 fn search_settings(app: &AppWindow, query: &str) {
     let inner = WindowInner::from_pub(app.window());
@@ -895,6 +944,34 @@ fn settings_reopens_on_the_general_tab_last_seen() {
     draw();
     assert_eq!(tab_chosen(&app, "Composing"), Some(true));
     assert!(shown(&app, "Undo send"));
+    app.hide().unwrap();
+}
+
+/// Slint tells a screen reader whether something is on only where it is also
+/// said to be checkable.
+#[test]
+fn switches_and_choices_tell_their_state() {
+    let (app, window) = window(1320, 800);
+    let draw = show(&window, &app);
+    app.set_settings_tab("General".into());
+    app.invoke_open_settings();
+    draw();
+    let inner = WindowInner::from_pub(app.window());
+    let mut roles = Vec::new();
+    ItemRc::new_root(inner.component()).visit_descendants(|item| {
+        let role = item.accessible_role();
+        if matches!(
+            role,
+            AccessibleRole::Switch | AccessibleRole::Checkbox | AccessibleRole::RadioButton
+        ) {
+            let checkable = item.accessible_string_property(AccessibleStringProperty::Checkable);
+            assert_eq!(checkable.as_deref(), Some("true"), "{}", label(item));
+            roles.push(role);
+        }
+        ControlFlow::<()>::Continue(())
+    });
+    assert!(roles.contains(&AccessibleRole::Switch));
+    assert!(roles.contains(&AccessibleRole::RadioButton));
     app.hide().unwrap();
 }
 

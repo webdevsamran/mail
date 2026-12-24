@@ -4,10 +4,10 @@ set -euo pipefail
 binary_name="${1:?binary name is required}"
 project_dir="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
 profile=debug
-release_args=()
+cargo_profile=dev
 if [[ "${CONFIGURATION:-Debug}" != "Debug" ]]; then
   profile=release
-  release_args=(--release)
+  cargo_profile=release
 fi
 
 # rustup's cargo comes before one Homebrew installed, which has no iOS target.
@@ -58,7 +58,7 @@ for arch in $ARCHS; do
     --bin "$binary_name" \
     --no-default-features \
     --features remote-content,ios \
-    "${release_args[@]}"
+    --profile "$cargo_profile"
   executables+=("$CARGO_TARGET_DIR/$cargo_target/$profile/$binary_name")
   case "$cargo_target" in
     aarch64-apple-ios) pdfium_target=ios-device-arm64 ;;
