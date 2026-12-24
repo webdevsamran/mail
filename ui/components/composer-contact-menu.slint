@@ -1,5 +1,6 @@
 import { ComposeContact } from "../models.slint";
 import { Avatar } from "avatar.slint";
+import { InputShield } from "input-shield.slint";
 import { TypeScale } from "../typography.slint";
 import { ControlMetrics, MenuMetrics } from "../design-system.slint";
 import { PopoverSurface, PressSurface } from "../look.slint";
@@ -28,7 +29,7 @@ export component ComposerContactMenu inherits PopoverSurface {
 
     // Catch taps on the menu's border or gaps between rows so they don't pass
     // through to the Subject field, toolbar, or body underneath.
-    TouchArea { }
+    InputShield { }
 
     // A small window or the on-screen keyboard may leave room for only
     // part of the list, especially below Bcc. Keep every result reachable.

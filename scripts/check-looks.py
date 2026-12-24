@@ -14,6 +14,8 @@ else has to know which look it is. This fails when
   draws, instead of ui/scroll-view.slint's,
 - a text of the UI takes the red of a fill, too dark to read on a dark ground,
   instead of the look's red for text,
+- a dialog dims what is behind it and lays no `InputShield` over that, so the
+  wheel would still scroll it,
 - a face handles the pointer, the keyboard or the accessibility tree, which
   are its control's to handle,
 - a look lacks a file, a face, a value or an icon the default look has, or
@@ -73,6 +75,8 @@ ICON_FILE = re.compile(r'@image-url\("[^"]*icons/[a-z0-9-]+/(outline|filled)/([^
 IMPORT = re.compile(r'^import\s*\{([^}]*)\}\s*from\s*"([^"]+)"\s*;[ \t]*\n', re.M)
 LOOK_IMPORT = re.compile(r'from\s*"(?:@look\b|[^"]*\blooks/)[^"]*"')
 SLINT_SCROLLS = re.compile(r'^import\s*\{[^}]*\b(?:ScrollView|ListView)\b[^}]*\}\s*from\s*"std-widgets\.slint"')
+SCRIM = re.compile(r"\bAppTheme\.scrim\b")
+TAKES_POINTER = re.compile(r"\b(TouchArea|InputShield)\s*\{")
 FILL_RED = re.compile(r"(?<![\w-])(?:text-)?color\s*:[^;{}]*\bAppTheme\.destructive(?![\w-])")
 BEHAVIOR = re.compile(r"\b(TouchArea|FocusScope|FocusVisibleScope|SwipeGestureHandler|TextInput)\b"
                       r"|\baccessible-(?!role:\s*none\b)[a-z-]+\s*(?::|=>)")
@@ -387,6 +391,14 @@ def main():
             if FILL_RED.search(line):
                 problems.append(f"{name(path)}:{number}: gives a text the red of a fill. "
                                 "Take AppTheme.destructive-text.")
+        if not path.is_relative_to(UI) or LOOKS in path.parents:
+            continue
+        for scrim in SCRIM.finditer(text):
+            over = TAKES_POINTER.search(text, scrim.end())
+            if not over or over.group(1) != "InputShield":
+                number = text.count("\n", 0, scrim.start()) + 1
+                problems.append(f"{name(path)}:{number}: dims what is behind a dialog, where the wheel still "
+                                "scrolls. Lay an InputShield over it (docs/design-system.md, Dialogs).")
     if fix:
         print(f"{changed} files now name their icons by role")
     problems += check_looks()
