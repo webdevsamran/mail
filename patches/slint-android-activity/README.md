@@ -29,11 +29,15 @@ Before the keyboard moves, Android reports where it will be in the end. Slint
 passed that on at once, and what stands above the keyboard could jump to its
 last place for a frame, go back and only then move along.
 
+After a key press, on a hardware keyboard for example, Android gives a view of a
+new window the focus without a touch. Slint's view always calls itself a text
+editor, so Android opened the keyboard over the mail list as the app started.
+
 ## Sources and adaptation
 
 `crates/i-slint-backend-android-activity` is the published 1.19.1 archive,
 revision `5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus six local patches
-and two adapted backports. `0001-back-as-close-request.patch` sends a Back that no
+and three adapted backports. `0001-back-as-close-request.patch` sends a Back that no
 element takes to the app as a close request, whether it comes as
 `KEYCODE_BACK` or through `OnBackInvokedCallback`, and the activity finishes
 only when the app lets the window close.
@@ -128,6 +132,11 @@ Compose waits in the same way
 Android 11 doesn't tell of an animation that is canceled before it starts, so
 there the insets go on right after the layout if none has started by then.
 
+`0010-keep-the-view-out-of-the-focus-order.patch` backports
+[Slint #15217](https://github.com/slint-ui/slint/pull/15217)
+([833770f](https://github.com/slint-ui/slint/commit/833770f748103625ae0eb778ad4510e572cc02cb)).
+The view can take the focus only while a text input wants the keyboard.
+
 ## Verification and removal
 
 ```sh
@@ -142,9 +151,10 @@ local crate for Slint 1.19.1.
 
 The [Android tests](../../platform/android/TESTING.md#keyboard-input) exercise
 the Java connection. Drop `0004` and `0005` when a Slint release includes both
-upstream fixes and handles both orders of the key and the end of composition.
-Recheck read-only selection with `0002` and update the host tests and the test
-APK's Java source path when replacing the backend.
+upstream fixes and handles both orders of the key and the end of composition,
+and `0010` when one includes its fix. Recheck read-only selection with `0002`
+and update the host tests and the test APK's Java source path when replacing
+the backend.
 
 Drop `0002-read-only-text-menu.patch` together with the core's
 `0006-read-only-selection-updates.patch` when a Slint release places the text
