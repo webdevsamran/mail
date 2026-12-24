@@ -1,0 +1,26 @@
+name: Mac, the first word of an input method that has just started
+on:
+  push:
+    branches: [tmp/probe-mac-cold]
+permissions:
+  contents: read
+jobs:
+  cold:
+    name: The first word on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [xcode-27, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - run: .probe/run.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: cold-${{ matrix.os }}
+          path: results
+          retention-days: 3
